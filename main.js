@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cookie Clicker – FtHoF Double-Cast Combo Bot
 // @namespace    https://example.local/
-// @version      3.3
+// @version      3.4
 // @description  Forecasts Force the Hand of Fate, double-casts it (selling wizard towers) on CpS buff stacks, autoclicks at 100/s and runs Godzamok sales during click buffs
 // @match        https://orteil.dashnet.org/cookieclicker/*
 // @match        http://orteil.dashnet.org/cookieclicker/*
@@ -409,50 +409,17 @@
     }
   }
 
-  // ---------- UI: on/off switch ----------
-  function buildSwitch() {
-    const w = document.createElement('div');
-    w.id = 'fthof-switch';
-    Object.assign(w.style, {
-      position: 'fixed', left: '8px', bottom: '8px', zIndex: 100000000, display: 'flex', gap: '4px',
-      font: 'bold 12px sans-serif',
-    });
-    const btn = 'border:none;border-radius:12px;padding:5px 10px;cursor:pointer;color:#fff;font:inherit;';
-    w.innerHTML =
-      `<button id="fthof-toggle" style="${btn}" title="Turn the bot on or off"></button>` +
-      `<button id="fthof-gear" style="${btn}background:rgba(0,0,0,.7)" title="Bot settings (Options menu)">⚙</button>`;
-    // Keep clicks on the switch away from the game's own click handling.
-    for (const ev of ['click', 'mousedown', 'mouseup', 'touchstart', 'touchend']) {
-      w.addEventListener(ev, e => e.stopPropagation());
-    }
-    w.querySelector('#fthof-toggle').addEventListener('click', () => setEnabled(!S.enabled));
-    w.querySelector('#fthof-gear').addEventListener('click', () => {
-      const g = G();
-      if (g.onMenu !== 'prefs') g.ShowMenu('prefs');   // same as the game's Options button; no scrolling
-    });
-    document.body.appendChild(w);
-    paintSwitch();
-  }
-
-  function paintSwitch() {
-    const t = document.getElementById('fthof-toggle');
-    if (!t) return;
-    t.textContent = `FtHoF bot: ${S.enabled ? 'ON' : 'OFF'}`;
-    t.style.background = S.enabled ? 'rgba(30,140,60,.9)' : 'rgba(90,90,90,.9)';
-  }
-
+  // ---------- UI: section in the game's Options menu ----------
   function setEnabled(on) {
     S.enabled = on;
     save();
     lastAction = on ? 'turned on' : 'turned off';
-    paintSwitch();
     paintOptions();
     updateClicker();
   }
 
-  // ---------- UI: section in the game's Options menu ----------
   const TOGGLES = [
-    ['enabled', 'Bot', 'Master switch (same as the on-screen button).'],
+    ['enabled', 'Bot', 'Master switch: turns everything below on or off.'],
     ['popGolden', 'Pop golden cookies', 'Click golden cookies as they appear.'],
     ['popWrath', 'Pop wrath cookies', 'Also click wrath cookies (can give Clot, Ruin, Cursed finger).'],
     ['autoClick', 'Autoclick', 'Click the big cookie during click buffs.'],
@@ -580,7 +547,6 @@
   function tick() {
     const g = G();
     if (!g || !g.ready) return;
-    if (!document.getElementById('fthof-switch')) buildSwitch();
     hookMenu();
     if (S.enabled) popShimmers();
     fc = forecastOn() && grimoire() ? [forecast(0), forecast(1)] : null;
