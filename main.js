@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cookie Clicker – FtHoF Double-Cast Combo Bot
 // @namespace    https://example.local/
-// @version      3.4
+// @version      3.5
 // @description  Forecasts Force the Hand of Fate, double-casts it (selling wizard towers) on CpS buff stacks, autoclicks at 100/s and runs Godzamok sales during click buffs
 // @match        https://orteil.dashnet.org/cookieclicker/*
 // @match        http://orteil.dashnet.org/cookieclicker/*
@@ -22,8 +22,9 @@
     popWrath: false,
     autoClick: true,
     clicksPerSecond: 100,   // game ignores clicks <4ms apart (250/s cap), so 100/s is safe
-    minScore: 50,           // combined CpS multiplier needed (Frenzy ×7 × building special); click buffs don't count
-    minSecondsLeft: 10,     // every CpS buff in the stack needs at least this long left
+    minScore: 500,          // combined CpS multiplier needed (Frenzy ×7 × a strong building special); click buffs don't count
+    minSecondsLeft: 15,     // every CpS buff in the stack needs at least this long left
+    showClicks: true,       // make bot clicks visible on the big cookie
     doubleCast: true,       // sell wizard towers after cast #1 so cast #2 is affordable
     minTowers: 1,           // never sell below this many wizard towers
     rebuy: true,            // buy the sold towers back once the combo is over
@@ -45,6 +46,12 @@
     S.rebuyMap['Wizard tower'] = (S.rebuyMap['Wizard tower'] || 0) + S.toRebuy;
   }
   delete S.toRebuy;
+  if (!(S.defaultsVersion >= 2)) {   // raise old defaults the player never changed
+    if (S.minScore === 50) S.minScore = 500;
+    if (S.minSecondsLeft === 10) S.minSecondsLeft = 15;
+    S.defaultsVersion = 2;
+    save();
+  }
 
   // Results worth spending a combo cast on
   const GOOD = new Set(['click frenzy', 'building special', 'blood frenzy']);
@@ -58,6 +65,7 @@
   let lastAction = 'waiting for game…';
   let clickTimer = null;
   let clickRate = 0;
+  let clickSession = null;      // { t0, clicks0, tries } while the autoclicker runs
   let forecastBroken = false;   // set when a prediction doesn't match reality
   let fc = null;                // [next cast, the one after], refreshed every tick
   let godzDone = false;         // already ran a Godzamok sale for the current click buff
@@ -396,17 +404,69 @@
   }
 
   // ---------- Autoclicker ----------
+  // One bot click. With showClicks on, the click happens at the big cookie (so its numbers and
+  // crumbs appear there) and the cookie gets a small bounce; the real mouse position is restored.
+  function botClick() {
+    const g = G();
+    if (!S.showClicks) { g.ClickCookie(); return; }
+    const mx = g.mouseX, my = g.mouseY;
+    if (typeof g.cookieOriginX === 'number' && typeof g.cookieOriginY === 'number') {
+      g.mouseX = g.cookieOriginX + (Math.random() - 0.5) * 60;
+      g.mouseY = g.cookieOriginY + (Math.random() - 0.5) * 60;
+    }
+    try {
+      g.ClickCookie();
+    } finally {
+      g.mouseX = mx;
+      g.mouseY = my;
+    }
+    if (typeof g.BigCookieSize === 'number') g.BigCookieSize = Math.min(g.BigCookieSize, 0.96);
+  }
+
+  function endClickSession() {
+    if (!clickSession) return;
+    const secs = (Date.now() - clickSession.t0) / 1000;
+    if (secs >= 1) {
+      S.lastClicks = {
+        tried: clickSession.tries / secs,
+        got: (G().cookieClicks - clickSession.clicks0) / secs,
+        secs,
+      };
+      save();
+    }
+    clickSession = null;
+  }
+
   function updateClicker() {
     const want = S.enabled && S.autoClick && buffStats().click > 1;
     const rate = Math.max(1, Math.min(250, S.clicksPerSecond));
     if (clickTimer && (!want || rate !== clickRate)) {
       clearInterval(clickTimer);
       clickTimer = null;
+      endClickSession();
     }
     if (want && !clickTimer) {
       clickRate = rate;
-      clickTimer = setInterval(() => G().ClickCookie(), 1000 / rate);
+      clickSession = { t0: Date.now(), clicks0: G().cookieClicks, tries: 0 };
+      clickTimer = setInterval(() => {
+        if (clickSession) clickSession.tries++;
+        botClick();
+      }, 1000 / rate);
     }
+  }
+
+  function clickLine() {
+    const fmt = c => `${Math.round(c.got)}/s registered of ${Math.round(c.tried)}/s tried`;
+    if (clickSession) {
+      const secs = (Date.now() - clickSession.t0) / 1000;
+      if (secs >= 1) {
+        return 'Clicking: ' + fmt({ tried: clickSession.tries / secs,
+          got: (G().cookieClicks - clickSession.clicks0) / secs });
+      }
+      return 'Clicking…';
+    }
+    if (S.lastClicks) return `Last combo clicks: ${fmt(S.lastClicks)} over ${Math.round(S.lastClicks.secs)}s`;
+    return 'No combo clicks measured yet';
   }
 
   // ---------- UI: section in the game's Options menu ----------
@@ -423,6 +483,7 @@
     ['popGolden', 'Pop golden cookies', 'Click golden cookies as they appear.'],
     ['popWrath', 'Pop wrath cookies', 'Also click wrath cookies (can give Clot, Ruin, Cursed finger).'],
     ['autoClick', 'Autoclick', 'Click the big cookie during click buffs.'],
+    ['showClicks', 'Show bot clicks', 'Bot clicks show their numbers on the big cookie and make it bounce.'],
     ['doubleCast', 'Double cast', 'Sell wizard towers after the first cast to afford a second.'],
     ['rebuy', 'Rebuy', 'Buy sold buildings back after the combo.'],
     ['useForecast', 'Cast forecast', 'Only cast Force the Hand of Fate when the predicted result is worth it.'],
@@ -540,7 +601,7 @@
       `CpS combo ×${st.score >= 1000 ? st.score.toExponential(2) : Math.round(st.score)}` +
       (st.names.length ? ` (${st.names.join(', ')})` : '') +
       (st.click > 1 ? `<br>Click buff ×${Math.round(st.click)}` + (S.enabled && S.autoClick ? ' – autoclicking' : '') : '') + '<br>' +
-      magicLine + '<br>' + godzStatus() + '<br>Last: ' + lastAction;
+      magicLine + '<br>' + godzStatus() + '<br>' + clickLine() + '<br>Last: ' + lastAction;
   }
 
   // ---------- Main loop ----------
