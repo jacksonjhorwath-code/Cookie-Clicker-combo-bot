@@ -1,8 +1,15 @@
 # Cookie Clicker – FtHoF Double-Cast Bot
 
-Waits for full magic and a strong buff stack, casts **Force the Hand of Fate**, sells just enough
+Waits for full magic and a strong CpS buff stack, casts **Force the Hand of Fate**, sells just enough
 wizard towers to afford a second cast, casts again, pops the summoned golden cookies, autoclicks
 the big cookie at 100/s during click buffs, and buys the towers back after the combo.
+
+**Forecast:** the game picks each cast's result from your save's seed and how many spells you have
+cast in total, so the bot dry-runs the game's own spell code to see the next two results. It only
+spends a combo on Click Frenzy, a building special or Elder frenzy, only sells towers when the second
+cast is also one of those, and (outside combos, at full magic) uses up dud results with a cheap
+Haggler's Charm. Every real cast is checked against its prediction; one mismatch turns forecasting
+off until you re-tick "Use cast forecast".
 
 A settings panel appears in the bottom-left corner of the game.
 

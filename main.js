@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Cookie Clicker – FtHoF Double-Cast Combo Bot
 // @namespace    https://example.local/
-// @version      2.3
-// @description  Pops golden cookies, double-casts Force the Hand of Fate (selling wizard towers) on buff stacks, autoclicks at 100/s during click buffs
+// @version      3.0
+// @description  Forecasts Force the Hand of Fate, double-casts it (selling wizard towers) on CpS buff stacks, autoclicks at 100/s during click buffs
 // @match        https://orteil.dashnet.org/cookieclicker/*
 // @match        http://orteil.dashnet.org/cookieclicker/*
 // @grant        none
@@ -22,21 +22,36 @@
     popWrath: false,
     autoClick: true,
     clicksPerSecond: 100,   // game ignores clicks <4ms apart (250/s cap), so 100/s is safe
-    minScore: 50,           // combined CpS×click multiplier needed (Frenzy ×7 × building special)
-    minSecondsLeft: 10,     // every multiplying buff needs at least this long left
+    minScore: 50,           // combined CpS multiplier needed (Frenzy ×7 × building special); click buffs don't count
+    minSecondsLeft: 10,     // every CpS buff in the stack needs at least this long left
     doubleCast: true,       // sell wizard towers after cast #1 so cast #2 is affordable
     minTowers: 1,           // never sell below this many wizard towers
     rebuy: true,            // buy the sold towers back once the combo is over
+    useForecast: true,      // only cast FtHoF when the predicted result is worth it
+    burnBadCasts: true,     // when the next FtHoF is a dud, use it up with a cheap spell (outside combos)
     toRebuy: 0,             // towers sold and not yet bought back (internal)
     minimized: false,       // panel collapsed to its title bar
     magicClampsOnSell: false, // learned: game caps magic to the new max right after selling (internal)
+    fcHits: 0,              // forecasts that matched the real cast (internal)
+    fcMisses: 0,            // forecasts that didn't (internal)
   };
   const S = Object.assign({}, defaults, JSON.parse(localStorage.getItem(KEY) || '{}'));
   const save = () => localStorage.setItem(KEY, JSON.stringify(S));
 
+  // Results worth spending a combo cast on
+  const GOOD = new Set(['click frenzy', 'building special', 'blood frenzy']);
+  const NAMES = {
+    'frenzy': 'Frenzy', 'multiply cookies': 'Lucky', 'click frenzy': 'Click Frenzy',
+    'building special': 'Building special', 'cookie storm': 'Cookie storm',
+    'cookie storm drop': 'Storm drop', 'blab': 'Nothing (blab)', 'free sugar lump': 'Sugar lump',
+    'clot': 'Clot', 'ruin cookies': 'Ruin', 'cursed finger': 'Cursed finger', 'blood frenzy': 'Elder frenzy',
+  };
+
   let lastAction = 'waiting for game…';
   let clickTimer = null;
   let clickRate = 0;
+  let forecastBroken = false;   // set when a prediction doesn't match reality
+  let fc = null;                // [next cast, the one after], refreshed every tick
 
   // ---------- Game access ----------
   const G = () => window.Game;
@@ -54,6 +69,7 @@
   }
   const costAt = (spell, magicM) => Math.floor(spell.costMin + magicM * spell.costPercent);
 
+  // Combo score uses CpS buffs only; click buffs are tracked separately for the autoclicker.
   function buffStats() {
     const g = G();
     let cps = 1, click = 1, minLeft = Infinity;
@@ -62,14 +78,14 @@
       const b = g.buffs[name];
       const mC = typeof b.multCpS === 'number' && b.multCpS > 0 ? b.multCpS : 1;
       const mK = typeof b.multClick === 'number' && b.multClick > 0 ? b.multClick : 1;
-      if (mC > 1 || mK > 1) {
+      if (mC > 1) {
         cps *= mC;
-        click *= mK;
         minLeft = Math.min(minLeft, b.time / g.fps);
         names.push(name);
       }
+      if (mK > 1) click *= mK;
     }
-    return { cps, click, score: cps * click, minLeft, names };
+    return { cps, click, score: cps, minLeft, names };
   }
 
   function popShimmers() {
@@ -79,6 +95,74 @@
       if (s.wrath && !S.popWrath) continue;
       s.pop();
     }
+  }
+
+  // ---------- Forecast ----------
+  // Dry-runs the game's own FtHoF code with the same seed the real cast will use
+  // (Game.seed + '/' + spellsCastTotal), with the golden cookie, popup and chime stubbed out.
+  function forecast(offset) {
+    const g = G(), M = grimoire();
+    if (!M || typeof Math.seedrandom !== 'function') return null;
+    const spell = M.spells['hand of fate'];
+    const saved = { shimmer: g.shimmer, Popup: g.Popup, chime: g.chimeType };
+    let made = null;
+    g.shimmer = function (type, obj) {
+      Object.assign(this, {
+        type, force: '', forceObj: obj || {}, id: -1, life: 0, dur: 0, sizeMult: 1,
+        spawnLead: 0, wrath: 0, x: 0, y: 0, l: document.createElement('div'),
+      });
+      g.shimmerTypes[type].initFunc(this);
+      made = this;
+    };
+    g.Popup = function () {};
+    g.chimeType = 0;
+    try {
+      Math.seedrandom(g.seed + '/' + (M.spellsCastTotal + offset));
+      const success = Math.random() < 1 - M.getFailChance(spell);
+      if (success) spell.win(); else spell.fail();
+      return made ? { success, force: made.force } : null;
+    } catch (e) {
+      return null;
+    } finally {
+      Math.seedrandom();
+      g.shimmer = saved.shimmer;
+      g.Popup = saved.Popup;
+      g.chimeType = saved.chimeType;
+    }
+  }
+
+  const forecastOn = () => S.useForecast && !forecastBroken;
+  const isGood = f => !!f && GOOD.has(f.force);
+  const label = f => !f ? '?' : (NAMES[f.force] || f.force) + (f.success ? '' : ' (backfire)');
+
+  // ---------- Casting ----------
+  // Casts FtHoF, checks the prediction against what actually spawned, and pops the cookie.
+  function castFtHoF(predicted) {
+    const M = grimoire(), spell = M.spells['hand of fate'];
+    const before = new Set(G().shimmers);
+    const n = M.spellsCastTotal;
+    M.castSpell(spell);
+    if (M.spellsCastTotal === n) return false;
+    const made = G().shimmers.find(s => !before.has(s));
+    if (made && predicted && forecastOn()) {
+      if (made.force === predicted.force && !made.wrath === predicted.success) {
+        S.fcHits++;
+      } else {
+        S.fcMisses++;
+        forecastBroken = true;
+      }
+      save();
+    }
+    if (made && (!made.wrath || GOOD.has(made.force) || S.popWrath)) made.pop();
+    return made ? made.force : true;
+  }
+
+  function burnCast(what) {
+    const M = grimoire();
+    const spell = M.spells["haggler's charm"];
+    if (!spell || M.magic < M.getSpellCost(spell)) return;
+    M.castSpell(spell);
+    lastAction = `skipped ${what} with Haggler's Charm`;
   }
 
   // Highest tower count (fewest sold) at which cast #2 is affordable with `remaining` magic
@@ -92,7 +176,6 @@
     return null;
   }
 
-  // ---------- Casting ----------
   function tryCombo() {
     const M = grimoire();
     if (!M) return;
@@ -100,18 +183,32 @@
     if (G().hasBuff('Magic inept')) return;          // 5× backfire chance – skip
     if (M.magic < M.magicM - 0.001) return;          // wait for full magic
 
-    const st = buffStats();
-    if (st.score < S.minScore || st.minLeft < S.minSecondsLeft) return;
-
     const spell = M.spells['hand of fate'];
-    M.castSpell(spell);
-    popShimmers();
-    lastAction = `cast #1 at ×${Math.round(st.score)}`;
+    const st = buffStats();
+    const comboReady = st.score >= S.minScore && st.minLeft >= S.minSecondsLeft;
+    const useFc = forecastOn() && fc && fc[0];
+
+    if (useFc && !isGood(fc[0])) {
+      // Next FtHoF is a dud. Outside a combo, use it up on a cheap spell so a good one comes next.
+      if (!comboReady && S.burnBadCasts) burnCast(label(fc[0]));
+      return;
+    }
+    if (!comboReady) return;
+
+    const got1 = castFtHoF(useFc ? fc[0] : null);
+    if (!got1) return;
+    lastAction = `cast #1 at ×${Math.round(st.score)}` + (typeof got1 === 'string' ? ` → ${NAMES[got1] || got1}` : '');
 
     if (!S.doubleCast) return;
 
+    let next = null;
+    if (forecastOn()) {
+      next = forecast(0);
+      if (next && !isGood(next)) { lastAction += ` · #2 would be ${label(next)}, kept towers`; return; }
+    }
+
     const k = towersForSecondCast(spell, M.magic);
-    if (k === null) { lastAction += ' – not enough magic for #2'; return; }
+    if (k === null) { lastAction += ' · not enough magic for #2'; return; }
 
     const sell = WT().amount - k;
     WT().sell(sell);
@@ -120,9 +217,10 @@
     if (typeof M.computeMagicM === 'function') M.computeMagicM();
 
     if (M.magic >= M.getSpellCost(spell)) {
-      M.castSpell(spell);
-      popShimmers();
-      lastAction = `double cast (sold ${sell} towers)`;
+      const got2 = castFtHoF(next);
+      lastAction = `double cast (sold ${sell} towers)` +
+        (typeof got1 === 'string' && typeof got2 === 'string'
+          ? `: ${NAMES[got1] || got1} + ${NAMES[got2] || got2}` : '');
     } else {
       if (!S.magicClampsOnSell && M.magic <= M.magicM + 1e-9) {
         // Magic was capped to the lower max when towers were sold: plan around that from now on.
@@ -192,12 +290,21 @@
       box('autoClick', 'Autoclick in click buffs') +
       box('doubleCast', 'Double cast (sell towers)') +
       box('rebuy', 'Rebuy towers after combo') +
+      box('useForecast', 'Use cast forecast') +
+      box('burnBadCasts', "Skip bad casts (Haggler's Charm)") +
       num('clicksPerSecond', 'Clicks/sec') +
-      num('minScore', 'Min combo ×') +
+      num('minScore', 'Min CpS combo ×') +
       num('minSecondsLeft', 'Min secs left') +
       num('minTowers', 'Min towers kept') +
       `<div id="fthof-status" style="opacity:.85;margin-top:4px"></div>` +
       `</div>`;
+    p.addEventListener('change', e => {
+      const k = e.target.dataset.k;
+      if (!k) return;
+      S[k] = e.target.type === 'checkbox' ? e.target.checked : Number(e.target.value);
+      if (k === 'useForecast' && S.useForecast) forecastBroken = false;   // re-enable after a mismatch
+      save();
+    });
     p.querySelector('#fthof-min').addEventListener('click', () => {
       S.minimized = !S.minimized;
       p.querySelector('#fthof-body').style.display = S.minimized ? 'none' : 'block';
@@ -207,13 +314,16 @@
       p.style.minWidth = S.minimized ? '0' : '220px';
       save();
     });
-    p.addEventListener('change', e => {
-      const k = e.target.dataset.k;
-      if (!k) return;
-      S[k] = e.target.type === 'checkbox' ? e.target.checked : Number(e.target.value);
-      save();
-    });
     document.body.appendChild(p);
+  }
+
+  function forecastLine() {
+    if (!S.useForecast) return 'Forecast off';
+    if (forecastBroken) return '<span style="color:#f88">Forecast was wrong – disabled. Re-tick to retry.</span>';
+    if (!fc || !fc[0]) return 'Forecast unavailable';
+    const mark = f => isGood(f) ? ' ✓' : '';
+    return `Next: ${label(fc[0])}${mark(fc[0])} → ${label(fc[1])}${mark(fc[1])}` +
+      (S.fcHits + S.fcMisses ? ` · ${S.fcHits}/${S.fcHits + S.fcMisses} correct` : '');
   }
 
   function renderStatus() {
@@ -229,11 +339,13 @@
         `Magic ${Math.floor(M.magic)}/${Math.floor(M.magicM)} · cost ${M.getSpellCost(spell)}<br>` +
         `Towers ${WT().amount}` +
         (k === null ? ' · double cast not possible' : ` · #2 needs selling ${WT().amount - k}`) +
-        (S.toRebuy > 0 ? `<br>Waiting to rebuy ${S.toRebuy} towers` : '');
+        (S.toRebuy > 0 ? `<br>Waiting to rebuy ${S.toRebuy} towers` : '') +
+        '<br>' + forecastLine();
     }
     el.innerHTML =
-      `Combo ×${st.score >= 1000 ? st.score.toExponential(2) : Math.round(st.score)}` +
-      (st.names.length ? ` (${st.names.join(', ')})` : '') + '<br>' +
+      `CpS combo ×${st.score >= 1000 ? st.score.toExponential(2) : Math.round(st.score)}` +
+      (st.names.length ? ` (${st.names.join(', ')})` : '') +
+      (st.click > 1 ? `<br>Click buff ×${Math.round(st.click)} – autoclicking` : '') + '<br>' +
       magicLine + '<br>Last: ' + lastAction;
   }
 
@@ -242,8 +354,9 @@
     const g = G();
     if (!g || !g.ready) return;
     if (!document.getElementById('fthof-bot')) buildPanel();
+    if (S.enabled) popShimmers();
+    fc = forecastOn() && grimoire() ? [forecast(0), forecast(1)] : null;
     if (S.enabled) {
-      popShimmers();
       tryCombo();
       rebuyTowers();
     }
