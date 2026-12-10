@@ -3,7 +3,7 @@
   "ID": "fthofbot",
   "Author": "jacksonjhorwath-code",
   "Description": "Double-casts Force the Hand of Fate on golden cookie combos and autoclicks during click buffs.",
-  "ModVersion": 1,
+  "ModVersion": 2,
   "GameVersion": 2.052,
   "Date": "10/12/2026",
   "Dependencies": [],

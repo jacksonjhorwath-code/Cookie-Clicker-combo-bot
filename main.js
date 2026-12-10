@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cookie Clicker – FtHoF Double-Cast Combo Bot
 // @namespace    https://example.local/
-// @version      3.5
+// @version      3.6
 // @description  Forecasts Force the Hand of Fate, double-casts it (selling wizard towers) on CpS buff stacks, autoclicks at 100/s and runs Godzamok sales during click buffs
 // @match        https://orteil.dashnet.org/cookieclicker/*
 // @match        http://orteil.dashnet.org/cookieclicker/*
@@ -32,6 +32,7 @@
     burnBadCasts: true,     // when the next FtHoF is a dud, use it up with a cheap spell (outside combos)
     godzamok: true,         // with Godzamok slotted, sell buildings for Devastation during big click buffs
     godzMaxBankPct: 50,     // cap on the full buy-back cost of a Godzamok sale, as % of your bank
+    godzMaxSharePct: 2,     // never sell a building type that makes more than this % of your CpS
     rebuyMap: {},           // buildings sold and not yet bought back, by name (internal)
     devRate: {},            // learned Devastation click bonus per building sold, by Godzamok slot (internal)
     devDuration: 10,        // learned Devastation length in seconds (internal)
@@ -288,53 +289,111 @@
   }
 
   // Never sold for Godzamok: minigame buildings, Wizard towers (casting handles them), Grandmas (boost others)
-  const GODZ_EXCLUDE = new Set(['Wizard tower', 'Farm', 'Bank', 'Temple', 'Grandma']);
+  const GODZ_EXCLUDE = new Set(['Cursor','Wizard tower', 'Farm', 'Bank', 'Temple', 'Grandma']);
 
-  // Picks which buildings to sell: whole piles whose extra click income beats their buy-back cost.
+  // Share of total CpS a whole building type makes.
+  function typeShare(o) {
+    const g = G();
+    const total = typeof o.storedTotalCps === 'number' ? o.storedTotalCps : o.storedCps * o.amount;
+    return g.cookiesPs > 0 ? (total * g.globalCpsMult) / g.cookiesPs : 0;
+  }
+
+  // Buildings Godzamok may sell: not excluded, more than one owned, and only a small share of CpS.
+  function sellable(name) {
+    const o = G().Objects[name];
+    return !GODZ_EXCLUDE.has(name) && o.amount > 1 && typeShare(o) * 100 <= S.godzMaxSharePct;
+  }
+
+  // CpS and cookies per click if these buildings were sold. Asks the game itself: lowers the counts,
+  // recalculates, reads the numbers, and puts everything back in the same instant. Falls back to an
+  // estimate from each building's share of CpS if the game's functions aren't there.
+  function afterSale(sales) {
+    const g = G();
+    const now = { cps: g.cookiesPs, click: g.mouseCps() };
+    if (typeof g.CalculateGains === 'function') {
+      const saved = [], owned = g.BuildingsOwned;
+      try {
+        for (const name in sales) {
+          const o = g.Objects[name];
+          saved.push([o, o.amount]);
+          o.amount -= sales[name];
+          if (typeof owned === 'number') g.BuildingsOwned -= sales[name];
+        }
+        g.CalculateGains();
+        return { cps: g.cookiesPs, click: g.mouseCps() };
+      } catch (e) {
+        /* fall through to the estimate */
+      } finally {
+        for (const [o, a] of saved) o.amount = a;
+        if (typeof owned === 'number') g.BuildingsOwned = owned;
+        g.CalculateGains();
+      }
+    }
+    let lost = 0;
+    for (const name in sales) {
+      const o = g.Objects[name];
+      lost += typeShare(o) * sales[name] / o.amount;
+    }
+    return { cps: now.cps * (1 - lost), click: now.click * (1 - lost) };
+  }
+
+  // Picks which buildings to sell: piles whose extra click income during Devastation beats the CpS
+  // lost until they're bought back plus the cost of buying them back.
   function planGodzamok(cb) {
     const g = G(), slot = godSlot(), r = devRate(slot);
+    if (typeof g.mouseCps !== 'function') return [];
     const dm = devMult();
-    const perClick = (typeof g.mouseCps === 'function' ? g.mouseCps() : g.computedMouseCps) / dm;
-    const secs = Math.min(S.devDuration, cb.left);
-    const E = perClick * Math.max(1, Math.min(250, S.clicksPerSecond)) * secs;   // click income per +100% click power
+    const stack = S.devMode === 'stack';
+    const cps = Math.max(1, Math.min(250, S.clicksPerSecond));
+    const secs = Math.min(S.devDuration, cb.left);          // clicks that get the bonus
+    const lostFor = Math.max(secs, cb.left);                 // buildings stay sold until the combo ends
+    const now = { cps: g.cookiesPs, click: g.mouseCps() };
     const inc = g.priceIncrease || 1.15;
+
+    const value = (sales, rebuyNet) => {
+      let n = 0;
+      for (const k in sales) n += sales[k];
+      const after = afterSale(sales);
+      const dev = stack ? dm + r * n : 1 + r * n;           // replace mode: this sale's bonus replaces the old one
+      const clickGain = cps * secs * (after.click / dm * dev - now.click);
+      const cpsLoss = (now.cps - after.cps) * lostFor;
+      return clickGain - cpsLoss - rebuyNet;
+    };
+
     const cands = [];
     for (const name in g.Objects) {
-      if (GODZ_EXCLUDE.has(name)) continue;
+      if (!sellable(name)) continue;
       const o = g.Objects[name];
       const n = o.amount - 1;                  // always keep one
-      if (n <= 0) continue;
       const price = typeof o.getPrice === 'function' ? o.getPrice() : o.price;
       const full = (price / inc) * (1 - Math.pow(inc, -n)) / (1 - 1 / inc);   // cost to buy n back
       const gb = typeof o.getSellMultiplier === 'function' ? o.getSellMultiplier()
         : (typeof g.hasAura === 'function' && g.hasAura('Earth Shatterer') ? 0.5 : 0.25);
       const net = full * (1 - gb);
-      const share = g.cookiesPs > 0 ? (o.storedCps * g.globalCpsMult) / g.cookiesPs : 0;   // CpS share per unit
-      if (share >= r) continue;
-      const gain = E * n * (r - share);
-      if (gain > net) cands.push({ name, n, full, net, gain });
+      const v = value({ [name]: n }, net);
+      if (v > 0) cands.push({ name, n, full, net, v });
     }
     const cap = g.cookies * S.godzMaxBankPct / 100;
-    if (S.devMode !== 'stack') {
-      // Replace mode (or not known yet): only the last sale may count, so pick the single best pile,
-      // and only if it beats the Devastation already running. A sale while Devastation is active
-      // also teaches the bot which mode applies.
-      let best = null;
-      for (const c of cands) {
-        const v = E * (c.n * r - (dm - 1)) - c.net;
-        if (c.full <= cap && v > 0 && (!best || v > best.v)) best = Object.assign({ v }, c);
-      }
+    cands.sort((a, b) => b.v - a.v);
+    if (!stack) {
+      // Replace mode (or not known yet): only the last sale may count, so sell the single best pile.
+      const best = cands.find(c => c.full <= cap);
       return best ? [best] : [];
     }
-    cands.sort((a, b) => b.gain / b.net - a.gain / a.net);
-    const chosen = [];
-    let spent = 0;
+    // Stack mode: add piles one at a time while each addition still pays for itself.
+    const chosen = [], sales = {};
+    let spent = 0, netSum = 0, best = 0;
     for (const c of cands) {
       if (spent + c.full > cap) continue;
+      const v = value(Object.assign({}, sales, { [c.name]: c.n }), netSum + c.net);
+      if (v <= best) continue;
       chosen.push(c);
+      sales[c.name] = c.n;
       spent += c.full;
+      netSum += c.net;
+      best = v;
     }
-    return chosen.sort((a, b) => b.n - a.n);   // biggest pile first, in case sales turn out to replace
+    return chosen.sort((a, b) => b.n - a.n);
   }
 
   // One-time check, outside combos: sell 1 cheap building, then 1 more, and see whether the
@@ -346,7 +405,7 @@
     let pick = null;
     for (const name in g.Objects) {
       const o = g.Objects[name];
-      if (GODZ_EXCLUDE.has(name) || o.amount < 3) continue;
+      if (!sellable(name) || o.amount < 3) continue;
       if (!pick || o.price < pick.price) pick = o;
     }
     if (!pick) return;
@@ -488,7 +547,7 @@
     ['rebuy', 'Rebuy', 'Buy sold buildings back after the combo.'],
     ['useForecast', 'Cast forecast', 'Only cast Force the Hand of Fate when the predicted result is worth it.'],
     ['burnBadCasts', 'Skip bad casts', "Use up dud results with Haggler's Charm outside combos."],
-    ['godzamok', 'Godzamok sales', 'With Godzamok slotted, sell buildings during click buffs.'],
+    ['godzamok', 'Godzamok sales', 'With Godzamok slotted, sell cheap low-CpS buildings during click buffs.'],
   ];
   const NUMBERS = [
     ['clicksPerSecond', 'Clicks per second'],
@@ -496,6 +555,7 @@
     ['minSecondsLeft', 'Min seconds left on buffs'],
     ['minTowers', 'Min wizard towers kept'],
     ['godzMaxBankPct', 'Godzamok max % of bank'],
+    ['godzMaxSharePct', 'Godzamok: never sell a building making over this % of CpS'],
   ];
 
   function optionsHTML() {

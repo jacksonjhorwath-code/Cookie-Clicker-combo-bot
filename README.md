@@ -16,8 +16,11 @@ on/off switch, every setting and a live status readout.
 
 **Godzamok:** with Godzamok slotted in the Pantheon, the bot sells buildings during Click Frenzy or
 Dragonflight for the Devastation click bonus and buys them back after the combo. It chooses whole
-piles of a building whose extra click income beats the cost of buying them back, skips buildings that
-make a real share of your CpS, never sells Wizard towers, Farms, Banks, Temples or Grandmas, keeps one
+piles of a building whose extra click income beats the cost of buying them back. Before each sale it
+asks the game what your CpS and click power would be afterwards, so it counts what a sale takes from
+other buildings too (for example the Cursor bonus every building gives). It never sells Cursors, Wizard
+towers, Farms, Banks, Temples or Grandmas, never sells a building making more than 2% of your CpS
+(adjustable in Options), keeps one
 of everything, and caps the buy-back cost at a share of your bank (50% by default). The first time,
 it sells two cheap buildings outside a combo to learn whether sales add to Devastation or replace it.
 
