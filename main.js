@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cookie Clicker – FtHoF Double-Cast Combo Bot
 // @namespace    https://example.local/
-// @version      2.2
+// @version      2.3
 // @description  Pops golden cookies, double-casts Force the Hand of Fate (selling wizard towers) on buff stacks, autoclicks at 100/s during click buffs
 // @match        https://orteil.dashnet.org/cookieclicker/*
 // @match        http://orteil.dashnet.org/cookieclicker/*
@@ -28,6 +28,7 @@
     minTowers: 1,           // never sell below this many wizard towers
     rebuy: true,            // buy the sold towers back once the combo is over
     toRebuy: 0,             // towers sold and not yet bought back (internal)
+    minimized: false,       // panel collapsed to its title bar
     magicClampsOnSell: false, // learned: game caps magic to the new max right after selling (internal)
   };
   const S = Object.assign({}, defaults, JSON.parse(localStorage.getItem(KEY) || '{}'));
@@ -172,14 +173,19 @@
     Object.assign(p.style, {
       position: 'fixed', left: '8px', bottom: '8px', zIndex: 100000000,
       background: 'rgba(0,0,0,.8)', color: '#fff', font: '12px sans-serif',
-      padding: '8px', borderRadius: '6px', minWidth: '220px', lineHeight: '1.6',
+      padding: '8px', borderRadius: '6px', minWidth: S.minimized ? '0' : '220px', lineHeight: '1.6',
     });
     const box = (k, label) =>
       `<label><input type="checkbox" data-k="${k}" ${S[k] ? 'checked' : ''}> ${label}</label><br>`;
     const num = (k, label) =>
       `${label} <input type="number" data-k="${k}" value="${S[k]}" style="width:55px"><br>`;
     p.innerHTML =
-      `<b>FtHoF Double-Cast Bot</b><br>` +
+      `<div style="display:flex;align-items:center;gap:8px">` +
+      `<b style="flex:1">FtHoF Double-Cast Bot</b>` +
+      `<button id="fthof-min" title="Minimize" style="width:22px;height:20px;padding:0;border:none;` +
+      `border-radius:3px;background:#555;color:#fff;cursor:pointer;font:bold 14px/20px sans-serif">` +
+      `${S.minimized ? '+' : '–'}</button></div>` +
+      `<div id="fthof-body" style="display:${S.minimized ? 'none' : 'block'}">` +
       box('enabled', 'Enabled') +
       box('popGolden', 'Pop golden cookies') +
       box('popWrath', 'Pop wrath cookies') +
@@ -190,7 +196,17 @@
       num('minScore', 'Min combo ×') +
       num('minSecondsLeft', 'Min secs left') +
       num('minTowers', 'Min towers kept') +
-      `<div id="fthof-status" style="opacity:.85;margin-top:4px"></div>`;
+      `<div id="fthof-status" style="opacity:.85;margin-top:4px"></div>` +
+      `</div>`;
+    p.querySelector('#fthof-min').addEventListener('click', () => {
+      S.minimized = !S.minimized;
+      p.querySelector('#fthof-body').style.display = S.minimized ? 'none' : 'block';
+      const btn = p.querySelector('#fthof-min');
+      btn.textContent = S.minimized ? '+' : '–';
+      btn.title = S.minimized ? 'Expand' : 'Minimize';
+      p.style.minWidth = S.minimized ? '0' : '220px';
+      save();
+    });
     p.addEventListener('change', e => {
       const k = e.target.dataset.k;
       if (!k) return;
@@ -202,7 +218,7 @@
 
   function renderStatus() {
     const el = document.getElementById('fthof-status');
-    if (!el) return;
+    if (!el || S.minimized) return;
     const M = grimoire();
     const st = buffStats();
     let magicLine = 'Grimoire not unlocked';
