@@ -1,0 +1,12 @@
+{
+  "Name": "FtHoF Double-Cast Bot",
+  "ID": "fthofbot",
+  "Author": "jacksonjhorwath-code",
+  "Description": "Double-casts Force the Hand of Fate on golden cookie combos and autoclicks during click buffs.",
+  "ModVersion": 1,
+  "GameVersion": 2.052,
+  "Date": "10/12/2026",
+  "Dependencies": [],
+  "Disabled": 0,
+  "AllowSteamAchievs": 0
+}
