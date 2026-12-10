@@ -11,7 +11,8 @@ cast is also one of those, and (outside combos, at full magic) uses up dud resul
 Haggler's Charm. Every real cast is checked against its prediction; one mismatch turns forecasting
 off until you re-tick "Use cast forecast".
 
-A settings panel appears in the bottom-left corner of the game.
+An on/off switch sits in the bottom-left corner of the game. Its ⚙ button opens Options, where the
+"FtHoF Combo Bot" section holds every setting and a live status readout.
 
 **Godzamok:** with Godzamok slotted in the Pantheon, the bot sells buildings during Click Frenzy or
 Dragonflight for the Devastation click bonus and buys them back after the combo. It chooses whole

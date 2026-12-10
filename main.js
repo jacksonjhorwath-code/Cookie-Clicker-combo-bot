@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cookie Clicker – FtHoF Double-Cast Combo Bot
 // @namespace    https://example.local/
-// @version      3.1
+// @version      3.2
 // @description  Forecasts Force the Hand of Fate, double-casts it (selling wizard towers) on CpS buff stacks, autoclicks at 100/s and runs Godzamok sales during click buffs
 // @match        https://orteil.dashnet.org/cookieclicker/*
 // @match        http://orteil.dashnet.org/cookieclicker/*
@@ -35,7 +35,6 @@
     devRate: {},            // learned Devastation click bonus per building sold, by Godzamok slot (internal)
     devDuration: 10,        // learned Devastation length in seconds (internal)
     devMode: 'unknown',     // learned: does a second sale 'stack' onto Devastation or 'replace' it (internal)
-    minimized: false,       // panel collapsed to its title bar
     magicClampsOnSell: false, // learned: game caps magic to the new max right after selling (internal)
     fcHits: 0,              // forecasts that matched the real cast (internal)
     fcMisses: 0,            // forecasts that didn't (internal)
@@ -410,59 +409,130 @@
     }
   }
 
-  // ---------- UI ----------
-  function buildPanel() {
-    const p = document.createElement('div');
-    p.id = 'fthof-bot';
-    Object.assign(p.style, {
-      position: 'fixed', left: '8px', bottom: '8px', zIndex: 100000000,
-      background: 'rgba(0,0,0,.8)', color: '#fff', font: '12px sans-serif',
-      padding: '8px', borderRadius: '6px', minWidth: S.minimized ? '0' : '220px', lineHeight: '1.6',
+  // ---------- UI: on/off switch ----------
+  function buildSwitch() {
+    const w = document.createElement('div');
+    w.id = 'fthof-switch';
+    Object.assign(w.style, {
+      position: 'fixed', left: '8px', bottom: '8px', zIndex: 100000000, display: 'flex', gap: '4px',
+      font: 'bold 12px sans-serif',
     });
-    const box = (k, label) =>
-      `<label><input type="checkbox" data-k="${k}" ${S[k] ? 'checked' : ''}> ${label}</label><br>`;
-    const num = (k, label) =>
-      `${label} <input type="number" data-k="${k}" value="${S[k]}" style="width:55px"><br>`;
-    p.innerHTML =
-      `<div style="display:flex;align-items:center;gap:8px">` +
-      `<b style="flex:1">FtHoF Double-Cast Bot</b>` +
-      `<button id="fthof-min" title="Minimize" style="width:22px;height:20px;padding:0;border:none;` +
-      `border-radius:3px;background:#555;color:#fff;cursor:pointer;font:bold 14px/20px sans-serif">` +
-      `${S.minimized ? '+' : '–'}</button></div>` +
-      `<div id="fthof-body" style="display:${S.minimized ? 'none' : 'block'}">` +
-      box('enabled', 'Enabled') +
-      box('popGolden', 'Pop golden cookies') +
-      box('popWrath', 'Pop wrath cookies') +
-      box('autoClick', 'Autoclick in click buffs') +
-      box('doubleCast', 'Double cast (sell towers)') +
-      box('rebuy', 'Rebuy towers after combo') +
-      box('useForecast', 'Use cast forecast') +
-      box('burnBadCasts', "Skip bad casts (Haggler's Charm)") +
-      box('godzamok', 'Godzamok sales in click buffs') +
-      num('clicksPerSecond', 'Clicks/sec') +
-      num('minScore', 'Min CpS combo ×') +
-      num('minSecondsLeft', 'Min secs left') +
-      num('minTowers', 'Min towers kept') +
-      num('godzMaxBankPct', 'Godzamok max % of bank') +
-      `<div id="fthof-status" style="opacity:.85;margin-top:4px"></div>` +
-      `</div>`;
-    p.addEventListener('change', e => {
-      const k = e.target.dataset.k;
-      if (!k) return;
-      S[k] = e.target.type === 'checkbox' ? e.target.checked : Number(e.target.value);
+    const btn = 'border:none;border-radius:12px;padding:5px 10px;cursor:pointer;color:#fff;font:inherit;';
+    w.innerHTML =
+      `<button id="fthof-toggle" style="${btn}" title="Turn the bot on or off"></button>` +
+      `<button id="fthof-gear" style="${btn}background:rgba(0,0,0,.7)" title="Bot settings (Options menu)">⚙</button>`;
+    w.querySelector('#fthof-toggle').addEventListener('click', () => setEnabled(!S.enabled));
+    w.querySelector('#fthof-gear').addEventListener('click', () => {
+      const g = G();
+      if (g.onMenu === 'prefs') g.ShowMenu('');   // already open: close it
+      g.ShowMenu('prefs');
+      const sec = document.getElementById('fthof-options');
+      if (sec) sec.scrollIntoView({ block: 'start' });
+    });
+    document.body.appendChild(w);
+    paintSwitch();
+  }
+
+  function paintSwitch() {
+    const t = document.getElementById('fthof-toggle');
+    if (!t) return;
+    t.textContent = `FtHoF bot: ${S.enabled ? 'ON' : 'OFF'}`;
+    t.style.background = S.enabled ? 'rgba(30,140,60,.9)' : 'rgba(90,90,90,.9)';
+  }
+
+  function setEnabled(on) {
+    S.enabled = on;
+    save();
+    lastAction = on ? 'turned on' : 'turned off';
+    paintSwitch();
+    paintOptions();
+    updateClicker();
+  }
+
+  // ---------- UI: section in the game's Options menu ----------
+  const TOGGLES = [
+    ['enabled', 'Bot', 'Master switch (same as the on-screen button).'],
+    ['popGolden', 'Pop golden cookies', 'Click golden cookies as they appear.'],
+    ['popWrath', 'Pop wrath cookies', 'Also click wrath cookies (can give Clot, Ruin, Cursed finger).'],
+    ['autoClick', 'Autoclick', 'Click the big cookie during click buffs.'],
+    ['doubleCast', 'Double cast', 'Sell wizard towers after the first cast to afford a second.'],
+    ['rebuy', 'Rebuy', 'Buy sold buildings back after the combo.'],
+    ['useForecast', 'Cast forecast', 'Only cast Force the Hand of Fate when the predicted result is worth it.'],
+    ['burnBadCasts', 'Skip bad casts', "Use up dud results with Haggler's Charm outside combos."],
+    ['godzamok', 'Godzamok sales', 'With Godzamok slotted, sell buildings during click buffs.'],
+  ];
+  const NUMBERS = [
+    ['clicksPerSecond', 'Clicks per second'],
+    ['minScore', 'Min CpS combo ×'],
+    ['minSecondsLeft', 'Min seconds left on buffs'],
+    ['minTowers', 'Min wizard towers kept'],
+    ['godzMaxBankPct', 'Godzamok max % of bank'],
+  ];
+
+  function optionsHTML() {
+    const toggles = TOGGLES.map(([k, name, desc]) =>
+      `<div class="listing"><a class="smallFancyButton prefButton option" data-fthof-toggle="${k}" data-name="${name}"></a>` +
+      `<label>(${desc})</label></div>`).join('');
+    const numbers = NUMBERS.map(([k, name]) =>
+      `<div class="listing"><input type="number" data-fthof-num="${k}" value="${S[k]}" ` +
+      `style="width:70px;margin-right:6px;background:#111;color:#fff;border:1px solid #666;padding:2px 4px">` +
+      `<label>${name}</label></div>`).join('');
+    return `<div class="title">FtHoF Combo Bot</div>${toggles}${numbers}` +
+      `<div class="listing"><div id="fthof-status" style="line-height:1.6;opacity:.9"></div></div>`;
+  }
+
+  function paintOptions() {
+    for (const a of document.querySelectorAll('[data-fthof-toggle]')) {
+      const on = !!S[a.dataset.fthofToggle];
+      a.textContent = `${a.dataset.name} ${on ? 'ON' : 'OFF'}`;
+      a.classList.toggle('off', !on);
+    }
+  }
+
+  function injectOptions() {
+    const g = G();
+    const menu = document.getElementById('menu');
+    if (g.onMenu !== 'prefs' || !menu || document.getElementById('fthof-options')) return;
+    const sec = document.createElement('div');
+    sec.className = 'subsection';
+    sec.id = 'fthof-options';
+    sec.innerHTML = optionsHTML();
+    const subs = menu.querySelectorAll('.subsection');
+    const last = subs[subs.length - 1];
+    if (last) last.parentNode.insertBefore(sec, last.nextSibling); else menu.appendChild(sec);
+    sec.addEventListener('click', e => {
+      const a = e.target.closest('[data-fthof-toggle]');
+      if (!a) return;
+      const k = a.dataset.fthofToggle;
+      if (typeof window.PlaySound === 'function') window.PlaySound('snd/tick.mp3');
+      if (k === 'enabled') return setEnabled(!S.enabled);
+      S[k] = !S[k];
       if (k === 'useForecast' && S.useForecast) forecastBroken = false;   // re-enable after a mismatch
       save();
+      paintOptions();
     });
-    p.querySelector('#fthof-min').addEventListener('click', () => {
-      S.minimized = !S.minimized;
-      p.querySelector('#fthof-body').style.display = S.minimized ? 'none' : 'block';
-      const btn = p.querySelector('#fthof-min');
-      btn.textContent = S.minimized ? '+' : '–';
-      btn.title = S.minimized ? 'Expand' : 'Minimize';
-      p.style.minWidth = S.minimized ? '0' : '220px';
-      save();
+    sec.addEventListener('change', e => {
+      const k = e.target.dataset.fthofNum;
+      if (!k) return;
+      const v = Number(e.target.value);
+      if (Number.isFinite(v)) { S[k] = v; save(); } else e.target.value = S[k];
     });
-    document.body.appendChild(p);
+    paintOptions();
+    renderStatus();
+  }
+
+  // The game rebuilds the Options menu from scratch whenever it redraws it, so re-add our section each time.
+  function hookMenu() {
+    const g = G();
+    if (g.__fthofMenuHooked || typeof g.UpdateMenu !== 'function') return;
+    const orig = g.UpdateMenu;
+    g.UpdateMenu = function () {
+      const out = orig.apply(this, arguments);
+      try { injectOptions(); } catch (e) { /* never break the game's menu */ }
+      return out;
+    };
+    g.__fthofMenuHooked = true;
+    if (g.onMenu === 'prefs') g.UpdateMenu();
   }
 
   function forecastLine() {
@@ -484,7 +554,7 @@
 
   function renderStatus() {
     const el = document.getElementById('fthof-status');
-    if (!el || S.minimized) return;
+    if (!el) return;
     const M = grimoire();
     const st = buffStats();
     let magicLine = 'Grimoire not unlocked';
@@ -502,7 +572,7 @@
     el.innerHTML =
       `CpS combo ×${st.score >= 1000 ? st.score.toExponential(2) : Math.round(st.score)}` +
       (st.names.length ? ` (${st.names.join(', ')})` : '') +
-      (st.click > 1 ? `<br>Click buff ×${Math.round(st.click)} – autoclicking` : '') + '<br>' +
+      (st.click > 1 ? `<br>Click buff ×${Math.round(st.click)}` + (S.enabled && S.autoClick ? ' – autoclicking' : '') : '') + '<br>' +
       magicLine + '<br>' + godzStatus() + '<br>Last: ' + lastAction;
   }
 
@@ -510,7 +580,8 @@
   function tick() {
     const g = G();
     if (!g || !g.ready) return;
-    if (!document.getElementById('fthof-bot')) buildPanel();
+    if (!document.getElementById('fthof-switch')) buildSwitch();
+    hookMenu();
     if (S.enabled) popShimmers();
     fc = forecastOn() && grimoire() ? [forecast(0), forecast(1)] : null;
     if (S.enabled) {
