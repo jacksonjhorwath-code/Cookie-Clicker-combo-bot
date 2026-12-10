@@ -13,6 +13,13 @@ off until you re-tick "Use cast forecast".
 
 A settings panel appears in the bottom-left corner of the game.
 
+**Godzamok:** with Godzamok slotted in the Pantheon, the bot sells buildings during Click Frenzy or
+Dragonflight for the Devastation click bonus and buys them back after the combo. It chooses whole
+piles of a building whose extra click income beats the cost of buying them back, skips buildings that
+make a real share of your CpS, never sells Wizard towers, Farms, Banks, Temples or Grandmas, keeps one
+of everything, and caps the buy-back cost at a share of your bank (50% by default). The first time,
+it sells two cheap buildings outside a combo to learn whether sales add to Devastation or replace it.
+
 ## Install (pick one, and run only one copy)
 
 **Cookie Clicker Mod Manager (browser):** add this URL as a mod (repo must be public):

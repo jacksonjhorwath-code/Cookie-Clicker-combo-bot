@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Cookie Clicker – FtHoF Double-Cast Combo Bot
 // @namespace    https://example.local/
-// @version      3.0
-// @description  Forecasts Force the Hand of Fate, double-casts it (selling wizard towers) on CpS buff stacks, autoclicks at 100/s during click buffs
+// @version      3.1
+// @description  Forecasts Force the Hand of Fate, double-casts it (selling wizard towers) on CpS buff stacks, autoclicks at 100/s and runs Godzamok sales during click buffs
 // @match        https://orteil.dashnet.org/cookieclicker/*
 // @match        http://orteil.dashnet.org/cookieclicker/*
 // @grant        none
@@ -29,7 +29,12 @@
     rebuy: true,            // buy the sold towers back once the combo is over
     useForecast: true,      // only cast FtHoF when the predicted result is worth it
     burnBadCasts: true,     // when the next FtHoF is a dud, use it up with a cheap spell (outside combos)
-    toRebuy: 0,             // towers sold and not yet bought back (internal)
+    godzamok: true,         // with Godzamok slotted, sell buildings for Devastation during big click buffs
+    godzMaxBankPct: 50,     // cap on the full buy-back cost of a Godzamok sale, as % of your bank
+    rebuyMap: {},           // buildings sold and not yet bought back, by name (internal)
+    devRate: {},            // learned Devastation click bonus per building sold, by Godzamok slot (internal)
+    devDuration: 10,        // learned Devastation length in seconds (internal)
+    devMode: 'unknown',     // learned: does a second sale 'stack' onto Devastation or 'replace' it (internal)
     minimized: false,       // panel collapsed to its title bar
     magicClampsOnSell: false, // learned: game caps magic to the new max right after selling (internal)
     fcHits: 0,              // forecasts that matched the real cast (internal)
@@ -37,6 +42,10 @@
   };
   const S = Object.assign({}, defaults, JSON.parse(localStorage.getItem(KEY) || '{}'));
   const save = () => localStorage.setItem(KEY, JSON.stringify(S));
+  if (S.toRebuy > 0) {   // migrate the old tower-only counter
+    S.rebuyMap['Wizard tower'] = (S.rebuyMap['Wizard tower'] || 0) + S.toRebuy;
+  }
+  delete S.toRebuy;
 
   // Results worth spending a combo cast on
   const GOOD = new Set(['click frenzy', 'building special', 'blood frenzy']);
@@ -52,6 +61,8 @@
   let clickRate = 0;
   let forecastBroken = false;   // set when a prediction doesn't match reality
   let fc = null;                // [next cast, the one after], refreshed every tick
+  let godzDone = false;         // already ran a Godzamok sale for the current click buff
+  let godzLine = '';            // status text for the last Godzamok sale
 
   // ---------- Game access ----------
   const G = () => window.Game;
@@ -179,7 +190,7 @@
   function tryCombo() {
     const M = grimoire();
     if (!M) return;
-    if (S.rebuy && S.toRebuy > 0) return;            // wait until towers are restored
+    if (S.rebuy && (S.rebuyMap['Wizard tower'] || 0) > 0) return;   // wait until towers are restored
     if (G().hasBuff('Magic inept')) return;          // 5× backfire chance – skip
     if (M.magic < M.magicM - 0.001) return;          // wait for full magic
 
@@ -210,10 +221,7 @@
     const k = towersForSecondCast(spell, M.magic);
     if (k === null) { lastAction += ' · not enough magic for #2'; return; }
 
-    const sell = WT().amount - k;
-    WT().sell(sell);
-    S.toRebuy += sell;
-    save();
+    const sell = sellBuilding('Wizard tower', WT().amount - k);
     if (typeof M.computeMagicM === 'function') M.computeMagicM();
 
     if (M.magic >= M.getSpellCost(spell)) {
@@ -231,22 +239,160 @@
     }
   }
 
-  function rebuyTowers() {
-    if (!S.rebuy || S.toRebuy <= 0) return;
+  // ---------- Selling & rebuying ----------
+  const godSlot = () => (typeof G().hasGod === 'function' && G().hasGod('ruin')) || 0;
+  const devMult = () => { const b = G().buffs['Devastation']; return b && b.multClick > 1 ? b.multClick : 1; };
+  const devRate = slot => S.devRate[slot] || ({ 1: 0.01, 2: 0.005, 3: 0.0025 }[slot] || 0);
+
+  // Sells n of a building, remembers them for rebuying, and learns how Devastation behaves.
+  function sellBuilding(name, n) {
+    const o = G().Objects[name];
+    const before = o.amount, m0 = devMult();
+    o.sell(n);
+    const sold = before - o.amount;
+    if (sold <= 0) return 0;
+    S.rebuyMap[name] = (S.rebuyMap[name] || 0) + sold;
+    const slot = godSlot(), m1 = devMult();
+    if (slot && m1 > 1) {
+      if (m0 <= 1) {
+        S.devRate[slot] = (m1 - 1) / sold;
+        const b = G().buffs['Devastation'];
+        if (b && b.maxTime) S.devDuration = b.maxTime / G().fps;
+      } else if (S.devMode === 'unknown') {
+        const r = devRate(slot);
+        S.devMode = Math.abs(m1 - (m0 + sold * r)) <= Math.abs(m1 - (1 + sold * r)) ? 'stack' : 'replace';
+      }
+    }
+    save();
+    return sold;
+  }
+
+  // Click buffs other than Devastation itself
+  function clickBuff() {
+    const g = G();
+    let mult = 1, left = Infinity;
+    for (const name in g.buffs) {
+      const b = g.buffs[name];
+      if (name === 'Devastation' || !(b.multClick > 1)) continue;
+      mult *= b.multClick;
+      left = Math.min(left, b.time / g.fps);
+    }
+    return { mult, left };
+  }
+
+  // Never sold for Godzamok: minigame buildings, Wizard towers (casting handles them), Grandmas (boost others)
+  const GODZ_EXCLUDE = new Set(['Wizard tower', 'Farm', 'Bank', 'Temple', 'Grandma']);
+
+  // Picks which buildings to sell: whole piles whose extra click income beats their buy-back cost.
+  function planGodzamok(cb) {
+    const g = G(), slot = godSlot(), r = devRate(slot);
+    const dm = devMult();
+    const perClick = (typeof g.mouseCps === 'function' ? g.mouseCps() : g.computedMouseCps) / dm;
+    const secs = Math.min(S.devDuration, cb.left);
+    const E = perClick * Math.max(1, Math.min(250, S.clicksPerSecond)) * secs;   // click income per +100% click power
+    const inc = g.priceIncrease || 1.15;
+    const cands = [];
+    for (const name in g.Objects) {
+      if (GODZ_EXCLUDE.has(name)) continue;
+      const o = g.Objects[name];
+      const n = o.amount - 1;                  // always keep one
+      if (n <= 0) continue;
+      const price = typeof o.getPrice === 'function' ? o.getPrice() : o.price;
+      const full = (price / inc) * (1 - Math.pow(inc, -n)) / (1 - 1 / inc);   // cost to buy n back
+      const gb = typeof o.getSellMultiplier === 'function' ? o.getSellMultiplier()
+        : (typeof g.hasAura === 'function' && g.hasAura('Earth Shatterer') ? 0.5 : 0.25);
+      const net = full * (1 - gb);
+      const share = g.cookiesPs > 0 ? (o.storedCps * g.globalCpsMult) / g.cookiesPs : 0;   // CpS share per unit
+      if (share >= r) continue;
+      const gain = E * n * (r - share);
+      if (gain > net) cands.push({ name, n, full, net, gain });
+    }
+    const cap = g.cookies * S.godzMaxBankPct / 100;
+    if (S.devMode !== 'stack') {
+      // Replace mode (or not known yet): only the last sale may count, so pick the single best pile,
+      // and only if it beats the Devastation already running. A sale while Devastation is active
+      // also teaches the bot which mode applies.
+      let best = null;
+      for (const c of cands) {
+        const v = E * (c.n * r - (dm - 1)) - c.net;
+        if (c.full <= cap && v > 0 && (!best || v > best.v)) best = Object.assign({ v }, c);
+      }
+      return best ? [best] : [];
+    }
+    cands.sort((a, b) => b.gain / b.net - a.gain / a.net);
+    const chosen = [];
+    let spent = 0;
+    for (const c of cands) {
+      if (spent + c.full > cap) continue;
+      chosen.push(c);
+      spent += c.full;
+    }
+    return chosen.sort((a, b) => b.n - a.n);   // biggest pile first, in case sales turn out to replace
+  }
+
+  // One-time check, outside combos: sell 1 cheap building, then 1 more, and see whether the
+  // Devastation bonus added up (stack) or restarted (replace). Costs two cheap buildings to rebuy.
+  function probeDevastation() {
+    const g = G();
+    if (S.devMode !== 'unknown' || devMult() > 1 || clickBuff().mult > 1) return;
+    if (buffStats().score >= S.minScore) return;
+    let pick = null;
+    for (const name in g.Objects) {
+      const o = g.Objects[name];
+      if (GODZ_EXCLUDE.has(name) || o.amount < 3) continue;
+      if (!pick || o.price < pick.price) pick = o;
+    }
+    if (!pick) return;
+    sellBuilding(pick.name, 1);
+    sellBuilding(pick.name, 1);
+    lastAction = `Godzamok check: sold 2 ${pick.name} → sales ${S.devMode}`;
+  }
+
+  function tryGodzamok() {
+    if (!S.godzamok || !godSlot()) return;
+    probeDevastation();
+    const cb = clickBuff();
+    if (cb.mult < 10) { godzDone = false; return; }   // no Click Frenzy / Dragonflight running
+    if (godzDone || cb.left < 2) return;
+    godzDone = true;
+    const plan = planGodzamok(cb);
+    if (!plan.length) { godzLine = 'Godzamok: nothing worth selling'; return; }
+    const sold = [];
+    for (const c of plan) {
+      const n = sellBuilding(c.name, c.n);
+      if (n) sold.push(`${n} ${c.name}`);
+      if (S.devMode !== 'stack') break;
+    }
+    godzLine = `Godzamok: sold ${sold.join(', ')} → Devastation ×${devMult().toFixed(1)}`;
+    lastAction = godzLine;
+  }
+
+  function rebuyAll() {
+    const names = Object.keys(S.rebuyMap).filter(k => S.rebuyMap[k] > 0);
+    if (!S.rebuy || !names.length) return;
     const st = buffStats();
     if (st.click > 1 || st.score >= S.minScore) return;   // let the combo finish first
 
-    const g = G(), wt = WT();
-    const before = wt.amount;
+    const g = G();
+    names.sort((a, b) => (a === 'Wizard tower' ? -1 : b === 'Wizard tower' ? 1 : g.Objects[a].price - g.Objects[b].price));
     const mode = g.buyMode;
     g.buyMode = 1;                                        // make sure buy() buys, not sells
-    wt.buy(S.toRebuy);
+    const bought = [];
+    for (const name of names) {
+      const o = g.Objects[name];
+      const before = o.amount;
+      o.buy(S.rebuyMap[name]);
+      const n = o.amount - before;
+      if (n > 0) {
+        S.rebuyMap[name] -= n;
+        bought.push(`${n} ${name}`);
+      }
+      if (S.rebuyMap[name] <= 0) delete S.rebuyMap[name];
+    }
     g.buyMode = mode;
-    const bought = wt.amount - before;
-    if (bought > 0) {
-      S.toRebuy -= bought;
+    if (bought.length) {
       save();
-      lastAction = `rebought ${bought} towers`;
+      lastAction = `rebought ${bought.join(', ')}`;
     }
   }
 
@@ -292,10 +438,12 @@
       box('rebuy', 'Rebuy towers after combo') +
       box('useForecast', 'Use cast forecast') +
       box('burnBadCasts', "Skip bad casts (Haggler's Charm)") +
+      box('godzamok', 'Godzamok sales in click buffs') +
       num('clicksPerSecond', 'Clicks/sec') +
       num('minScore', 'Min CpS combo ×') +
       num('minSecondsLeft', 'Min secs left') +
       num('minTowers', 'Min towers kept') +
+      num('godzMaxBankPct', 'Godzamok max % of bank') +
       `<div id="fthof-status" style="opacity:.85;margin-top:4px"></div>` +
       `</div>`;
     p.addEventListener('change', e => {
@@ -326,6 +474,14 @@
       (S.fcHits + S.fcMisses ? ` · ${S.fcHits}/${S.fcHits + S.fcMisses} correct` : '');
   }
 
+  function godzStatus() {
+    if (!S.godzamok) return 'Godzamok sales off';
+    const slot = godSlot();
+    if (!slot) return 'Godzamok not slotted';
+    const mode = S.devMode === 'unknown' ? '' : ` · sales ${S.devMode}`;
+    return (godzLine || `Godzamok ready (slot ${slot})`) + mode;
+  }
+
   function renderStatus() {
     const el = document.getElementById('fthof-status');
     if (!el || S.minimized) return;
@@ -339,14 +495,15 @@
         `Magic ${Math.floor(M.magic)}/${Math.floor(M.magicM)} · cost ${M.getSpellCost(spell)}<br>` +
         `Towers ${WT().amount}` +
         (k === null ? ' · double cast not possible' : ` · #2 needs selling ${WT().amount - k}`) +
-        (S.toRebuy > 0 ? `<br>Waiting to rebuy ${S.toRebuy} towers` : '') +
+        (Object.keys(S.rebuyMap).length
+          ? `<br>Waiting to rebuy ${Object.entries(S.rebuyMap).map(([k, v]) => `${v} ${k}`).join(', ')}` : '') +
         '<br>' + forecastLine();
     }
     el.innerHTML =
       `CpS combo ×${st.score >= 1000 ? st.score.toExponential(2) : Math.round(st.score)}` +
       (st.names.length ? ` (${st.names.join(', ')})` : '') +
       (st.click > 1 ? `<br>Click buff ×${Math.round(st.click)} – autoclicking` : '') + '<br>' +
-      magicLine + '<br>Last: ' + lastAction;
+      magicLine + '<br>' + godzStatus() + '<br>Last: ' + lastAction;
   }
 
   // ---------- Main loop ----------
@@ -358,7 +515,8 @@
     fc = forecastOn() && grimoire() ? [forecast(0), forecast(1)] : null;
     if (S.enabled) {
       tryCombo();
-      rebuyTowers();
+      tryGodzamok();
+      rebuyAll();
     }
     updateClicker();
     renderStatus();
