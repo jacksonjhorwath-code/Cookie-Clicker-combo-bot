@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cookie Clicker – FtHoF Double-Cast Combo Bot
 // @namespace    https://example.local/
-// @version      3.2
+// @version      3.3
 // @description  Forecasts Force the Hand of Fate, double-casts it (selling wizard towers) on CpS buff stacks, autoclicks at 100/s and runs Godzamok sales during click buffs
 // @match        https://orteil.dashnet.org/cookieclicker/*
 // @match        http://orteil.dashnet.org/cookieclicker/*
@@ -421,13 +421,14 @@
     w.innerHTML =
       `<button id="fthof-toggle" style="${btn}" title="Turn the bot on or off"></button>` +
       `<button id="fthof-gear" style="${btn}background:rgba(0,0,0,.7)" title="Bot settings (Options menu)">⚙</button>`;
+    // Keep clicks on the switch away from the game's own click handling.
+    for (const ev of ['click', 'mousedown', 'mouseup', 'touchstart', 'touchend']) {
+      w.addEventListener(ev, e => e.stopPropagation());
+    }
     w.querySelector('#fthof-toggle').addEventListener('click', () => setEnabled(!S.enabled));
     w.querySelector('#fthof-gear').addEventListener('click', () => {
       const g = G();
-      if (g.onMenu === 'prefs') g.ShowMenu('');   // already open: close it
-      g.ShowMenu('prefs');
-      const sec = document.getElementById('fthof-options');
-      if (sec) sec.scrollIntoView({ block: 'start' });
+      if (g.onMenu !== 'prefs') g.ShowMenu('prefs');   // same as the game's Options button; no scrolling
     });
     document.body.appendChild(w);
     paintSwitch();
@@ -497,9 +498,8 @@
     sec.className = 'subsection';
     sec.id = 'fthof-options';
     sec.innerHTML = optionsHTML();
-    const subs = menu.querySelectorAll('.subsection');
-    const last = subs[subs.length - 1];
-    if (last) last.parentNode.insertBefore(sec, last.nextSibling); else menu.appendChild(sec);
+    const first = menu.querySelector('.subsection');   // put the bot first so no scrolling is needed
+    if (first) first.parentNode.insertBefore(sec, first); else menu.appendChild(sec);
     sec.addEventListener('click', e => {
       const a = e.target.closest('[data-fthof-toggle]');
       if (!a) return;
